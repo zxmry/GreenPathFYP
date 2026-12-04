@@ -452,18 +452,19 @@ function showTimeWindowResults(twData) {
 function updateMetrics(comparison) {
     // ✅ Use the new comparison data structure
     const distanceSaved = comparison.original_distance_km - comparison.optimized_distance_km;
-    const co2Saved = comparison.original_co2_kg - comparison.optimized_co2_kg;
+    const co2Saved = comparison.co2_saved_kg;
     const fuelSaved = (comparison.original_fuel_cost_rm || 0) - (comparison.optimized_fuel_cost_rm || 0);
     
     // Update main metrics
     totalDistanceEl.textContent = comparison.optimized_distance_km.toFixed(1);
-    co2SavingsEl.textContent = comparison.optimized_co2_kg.toFixed(1);
+    co2SavingsEl.textContent = co2Saved.toFixed(1);
     timeSavedEl.textContent = Math.round(comparison.time_saved_minutes || 0);
     fuelCostEl.textContent = `RM ${(comparison.optimized_fuel_cost_rm || 0).toFixed(2)}`;
     
     // Update savings displays
     distanceSavingsEl.innerHTML = `<i class="fas fa-arrow-down"></i><span>${distanceSaved.toFixed(1)} km saved</span>`;
-    co2ComparisonEl.innerHTML = `<i class="fas fa-tree"></i><span>≈ ${Math.round(co2Saved / 0.021)} trees saved</span>`;
+    // ~21 kg CO2 absorbed per mature tree per year
+    co2ComparisonEl.innerHTML = `<i class="fas fa-tree"></i><span>≈ ${Math.round(co2Saved / (21 / 365))} tree-days of absorption</span>`;
     fuelSavingsEl.innerHTML = `<i class="fas fa-arrow-down"></i><span>RM ${fuelSaved.toFixed(2)} saved</span>`;
     overallSavingsEl.innerHTML = `<i class="fas fa-trophy"></i><span>${comparison.distance_savings_percentage.toFixed(1)}% More Efficient</span>`;
 }
@@ -955,7 +956,7 @@ function resetMetrics() {
     timeSavedEl.textContent = '0';
     fuelCostEl.textContent = 'RM 0.00';
     distanceSavingsEl.innerHTML = '<i class="fas fa-arrow-down"></i><span>0.0 km saved</span>';
-    co2ComparisonEl.innerHTML = '<i class="fas fa-tree"></i><span>≈ 0 trees saved</span>';
+    co2ComparisonEl.innerHTML = '<i class="fas fa-tree"></i><span>≈ 0 tree-days of absorption</span>';
     fuelSavingsEl.innerHTML = '<i class="fas fa-arrow-down"></i><span>RM 0.00 saved</span>';
     overallSavingsEl.innerHTML = '<i class="fas fa-trophy"></i><span>0% More Efficient</span>';
     
