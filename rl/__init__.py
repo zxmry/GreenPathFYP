@@ -1,6 +1,6 @@
-"""Reinforcement Learning package for GreenPath delivery optimisation."""
+"""Reinforcement Learning research package for GreenPath.
 
-from rl.delivery_env import DeliveryEnv                      # original fake-grid env (kept for reference)
-from rl.real_delivery_env import RealDeliveryEnv, make_env_from_osrm   # Track 3: real OSRM env
-
-__all__ = ["DeliveryEnv", "RealDeliveryEnv", "make_env_from_osrm"]
+Import the modules directly, e.g. `from rl.real_delivery_env import RealDeliveryEnv`.
+Nothing is imported here so the web app and its tests do not need the RL
+packages (pip install -r requirements-rl.txt).
+"""
