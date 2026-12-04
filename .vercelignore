@@ -1,0 +1,13 @@
+.venv/
+venv/
+fyp-env/
+rl/
+models/
+logs/
+tests/
+*.db
+*.db-shm
+*.db-wal
+training_curve_real.png
+cookies.txt
+.claude/

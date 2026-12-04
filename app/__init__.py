@@ -1,26 +1,32 @@
-"""GreenPath Flask application factory — SQLite version."""
+"""GreenPath Flask application factory."""
 
+import logging
 import os
-import config
+
 from flask import Flask
+
+import config
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
 def create_app():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
     app = Flask(
         __name__,
-        static_folder=os.path.join(os.path.dirname(__file__), "..", "static"),
-        template_folder=os.path.join(os.path.dirname(__file__), "..", "templates"),
+        static_folder=os.path.join(ROOT, "static"),
+        template_folder=os.path.join(ROOT, "templates"),
     )
     app.secret_key = config.SECRET_KEY
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
+    )
 
-    # Initialise the SQLite database (creates tables if not exist)
     from app.database import init_db
     init_db()
-
-    # Ensure static folder exists
-    static_path = os.path.join(os.path.dirname(__file__), "..", "static")
-    if not os.path.exists(static_path):
-        os.makedirs(static_path)
 
     from app.auth import auth_bp
     from app.api import api_bp

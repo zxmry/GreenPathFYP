@@ -1,27 +1,38 @@
-"""API blueprint: route optimization endpoint."""
+"""API blueprint: route optimisation, route history and fuel prices."""
+
+import logging
 
 from flask import Blueprint, jsonify, request, session
 
 from app.auth import login_required
-from app.core.metrics import calculate_time_metrics, calculate_fuel_cost_metrics
-from app.core.routing import calculate_original_route_distance
+from app.core.metrics import (
+    calculate_time_metrics, calculate_fuel_cost_metrics, get_vehicle_params,
+)
+from app.core.routing import leg, tour_length
 from app.core.time_windows import validate_time_windows, check_route_feasibility
-from app.graph.road_graph import build_delivery_graph, get_graph_stats, render_graph_base64
-from app.services.geo_service import get_coordinates, get_distance_matrix, get_route_shape
-from app.services.history_service import save_route, get_user_routes, get_cumulative_stats
+from app.graph.road_graph import build_delivery_graph, get_graph_stats
+from app.services.fuel_service import get_latest_fuel_prices
+from app.services.geo_service import get_coordinates, get_matrices, get_route_shape
+from app.services.history_service import (
+    save_route, get_user_routes, get_cumulative_stats, delete_route,
+)
+from app.solver.exact import solve_exact
 from app.solver.genetic import GeneticOptimizer
 from config import GA_DEFAULTS
-from app.services.fuel_service import get_latest_fuel_prices
 
+log = logging.getLogger(__name__)
 api_bp = Blueprint("api", __name__)
+
+MAX_STOPS = 10
+MAX_ADDRESS_LEN = 200
+FALLBACK_SPEED_KMH = 35   # only if OSRM returns no durations
 
 
 # ── Fuel prices ───────────────────────────────────────────────────────────────
 
 @api_bp.route("/api/fuel-prices", methods=["GET"])
 def fuel_prices():
-    data = get_latest_fuel_prices()
-    return jsonify(data)
+    return jsonify(get_latest_fuel_prices())
 
 
 # ── Route history ─────────────────────────────────────────────────────────────
@@ -29,171 +40,143 @@ def fuel_prices():
 @api_bp.route("/api/route-history", methods=["GET"])
 @login_required
 def route_history():
-    phone = session.get("user", {}).get("phone", "")
-    if not phone:
-        return jsonify({"error": "User session missing phone"}), 400
-    routes = get_user_routes(phone)
-    stats  = get_cumulative_stats(phone)
-    return jsonify({"routes": routes, "cumulative_stats": stats})
+    phone = session["user"]["phone"]
+    return jsonify({
+        "routes": get_user_routes(phone),
+        "cumulative_stats": get_cumulative_stats(phone),
+    })
 
 
 @api_bp.route("/api/route-history/<route_id>", methods=["DELETE"])
 @login_required
 def delete_route_record(route_id):
-    from app.services.history_service import delete_route
-    phone = session.get("user", {}).get("phone", "")
-    delete_route(phone, route_id)
+    delete_route(session["user"]["phone"], route_id)
     return jsonify({"status": "deleted"})
 
 
 # ── Main optimisation endpoint ────────────────────────────────────────────────
 
+def _rotate_to_depot(order):
+    z = order.index(0)
+    return order[z:] + order[:z]
+
+
 @api_bp.route("/api/process-route", methods=["POST"])
 @login_required
 def process_route():
-    data = request.json
-    if not data or "addresses" not in data:
+    data = request.get_json(silent=True) or {}
+    raw_addresses = data.get("addresses")
+    if not isinstance(raw_addresses, list):
         return jsonify({"error": "No addresses provided"}), 400
+    raw_addresses = [a.strip() for a in raw_addresses if isinstance(a, str) and a.strip()]
+    if len(raw_addresses) > MAX_STOPS:
+        return jsonify({"error": f"Maximum {MAX_STOPS} delivery stops allowed"}), 400
+    if any(len(a) > MAX_ADDRESS_LEN for a in raw_addresses):
+        return jsonify({"error": "Address too long"}), 400
 
-    raw_addresses = data["addresses"]
-    time_windows  = data.get("time_windows", [])    # FYP2: optional per-stop windows
+    time_windows   = data.get("time_windows") or []
     departure_time = data.get("departure_time", "08:00")
 
-    print(f"\n{'='*60}")
-    print("🚀 STARTING ROUTE OPTIMIZATION")
-    print(f"{'='*60}")
-
-    # ── Validate time windows before anything else ────────────────
     if time_windows:
         valid, err = validate_time_windows(time_windows)
         if not valid:
             return jsonify({"error": f"Invalid time windows: {err}"}), 400
-        print(f"✅ {len(time_windows)} time window(s) validated")
 
-    # 1. GEOCODING
-    print(f"\n📍 GEOCODING ADDRESSES")
-    valid_coords    = []
-    found_addresses = []
+    # 1. Geocoding
+    coords, addresses = [], []
     for addr in raw_addresses:
         coord = get_coordinates(addr)
         if coord:
-            valid_coords.append(list(coord))
-            found_addresses.append(addr)
-            print(f"   ✓ {addr}")
-        else:
-            print(f"   ✗ Failed: {addr}")
-
-    if len(valid_coords) < 2:
+            coords.append(list(coord))
+            addresses.append(addr)
+    if len(coords) < 2:
         return jsonify({"error": "Need at least 2 valid addresses"}), 400
 
-    # 2. DISTANCE MATRIX
-    print(f"\n🧮 GENERATING DISTANCE MATRIX")
-    matrix = get_distance_matrix(valid_coords)
-    if not matrix:
-        return jsonify({"error": "Failed to generate distance matrix"}), 500
+    # 2. Road distance (m) and duration (s) matrices
+    dist, dur = get_matrices(coords)
+    if not dist:
+        return jsonify({"error": "Failed to get road distances from OSRM"}), 502
+    if not dur:
+        dur = [[None if d is None else d / 1000 / FALLBACK_SPEED_KMH * 3600 for d in row]
+               for row in dist]
 
-    # 3. ORIGINAL ROUTE
-    print(f"\n📏 CALCULATING ORIGINAL ROUTE")
-    original_distance_meters = calculate_original_route_distance(
-        found_addresses, valid_coords, matrix
+    # 3. Baseline: the order the user typed
+    original_order = list(range(len(addresses)))
+    original_m = tour_length(dist, original_order)
+
+    # 4. Genetic Algorithm (never return something worse than the baseline)
+    ga_order, ga_m = GeneticOptimizer(distance_matrix=dist, **GA_DEFAULTS).solve()
+    ga_order = _rotate_to_depot(ga_order)
+    kept_original = ga_m >= original_m
+    best_order, best_m = (original_order, original_m) if kept_original else (ga_order, ga_m)
+
+    # Benchmark: exact optimum (Held-Karp) to report the GA's optimality gap
+    _, optimal_m = solve_exact(dist)
+    ga_gap_pct = (ga_m - optimal_m) / optimal_m * 100 if optimal_m else 0
+
+    optimized_addresses = [addresses[i] for i in best_order]
+    optimized_coords    = [coords[i] for i in best_order]
+
+    # 5. Road geometry for the map
+    orig_closed = coords + [coords[0]]
+    opt_closed  = optimized_coords + [optimized_coords[0]]
+    original_route_shape  = get_route_shape(orig_closed) or orig_closed
+    optimized_route_shape = get_route_shape(opt_closed)  or opt_closed
+
+    # 6. Vehicle-aware metrics
+    vehicle   = session["user"].get("vehicle", "car")
+    params    = get_vehicle_params(vehicle)
+    num_stops = len(addresses) - 1          # deliveries, excluding the depot
+
+    metrics = calculate_time_metrics(
+        original_m / 1000, best_m / 1000,
+        tour_length(dur, original_order) / 60, tour_length(dur, best_order) / 60,
+        num_stops, vehicle,
     )
-    original_distance_km = original_distance_meters / 1000.0
+    fuel_metrics = calculate_fuel_cost_metrics(original_m / 1000, best_m / 1000, vehicle)
+    metrics["original_distance_km"]  = round(original_m / 1000, 2)
+    metrics["optimized_distance_km"] = round(best_m / 1000, 2)
 
-    # 4. GENETIC ALGORITHM
-    print(f"\n🧬 RUNNING GENETIC ALGORITHM")
-    optimizer = GeneticOptimizer(
-        distance_matrix=matrix,
-        pop_size=GA_DEFAULTS["pop_size"],
-        generations=GA_DEFAULTS["generations"],
-    )
-    best_route_indices, optimized_distance_meters = optimizer.solve()
-    optimized_distance_km = optimized_distance_meters / 1000.0
+    # 7. Graph statistics of the delivery network
+    G, _ = build_delivery_graph(dist, addresses, best_order)
+    graph_stats = get_graph_stats(G)
 
-    # Rotate to start at depot (index 0)
-    if 0 in best_route_indices:
-        z = best_route_indices.index(0)
-        best_route_indices = best_route_indices[z:] + best_route_indices[:z]
-
-    optimized_addresses    = [found_addresses[i] for i in best_route_indices]
-    optimized_stops_coords = [list(valid_coords[i]) for i in best_route_indices]
-    optimized_addresses.append(optimized_addresses[0])
-    optimized_stops_coords.append(list(optimized_stops_coords[0]))
-
-    # 5. ROUTE SHAPES
-    print(f"\n🗺️ GETTING ROUTE GEOMETRIES")
-    orig_coords_ordered = [list(valid_coords[i]) for i in range(len(found_addresses))]
-    orig_coords_ordered.append(list(orig_coords_ordered[0]))
-    original_route_shape  = get_route_shape(orig_coords_ordered)
-    optimized_route_shape = get_route_shape(optimized_stops_coords)
-    original_route_shape  = [list(p) for p in original_route_shape]  if original_route_shape  else orig_coords_ordered
-    optimized_route_shape = [list(p) for p in optimized_route_shape] if optimized_route_shape else optimized_stops_coords
-
-    # 6. VEHICLE-AWARE METRICS
-    print(f"\n📊 CALCULATING METRICS")
-    vehicle   = session.get("user", {}).get("vehicle", "car")
-    num_stops = len(optimized_addresses) - 1
-
-    metrics      = calculate_time_metrics(
-        original_distance_km, optimized_distance_km, num_stops, vehicle
-    )
-    fuel_metrics = calculate_fuel_cost_metrics(
-        original_distance_km, optimized_distance_km, vehicle
-    )
-
-    # Attach distances for history saving
-    metrics["original_distance_km"]  = round(original_distance_km, 2)
-    metrics["optimized_distance_km"] = round(optimized_distance_km, 2)
-    fuel_metrics["fuel_cost_saved_rm"] = fuel_metrics.get("fuel_cost_saved_rm", 0)
-
-    # 7. GRAPH CONSTRUCTION (FYP2 — GNN layer)
-    print(f"\n🕸️ BUILDING DELIVERY GRAPH")
-    G, node_labels = build_delivery_graph(matrix, found_addresses, best_route_indices)
-    graph_stats    = get_graph_stats(G)
-    graph_image_b64 = render_graph_base64(
-        G, node_labels,
-        coordinates=[list(c) for c in valid_coords],
-        optimized_route=best_route_indices,
-        title="GreenPath Delivery Network Graph",
-    )
-    print(f"   ✓ Graph: {graph_stats['nodes']} nodes, {graph_stats['edges']} edges")
-
-    # 8. TIME WINDOW FEASIBILITY CHECK
+    # 8. Time windows, using real per-leg driving times
+    leg_minutes = [
+        leg(dur, a, b) / 60 * params["traffic_factor"]
+        for a, b in zip(best_order, best_order[1:])
+    ]
     tw_result = check_route_feasibility(
-        optimized_addresses, metrics, time_windows, departure_time
+        optimized_addresses, leg_minutes, params["stop_time_minutes"],
+        time_windows, departure_time,
     )
-    if time_windows:
-        if tw_result["feasible"]:
-            print(f"   ✅ All time windows satisfied")
-        else:
-            print(f"   ⚠️ {len(tw_result['violations'])} time window violation(s)")
 
-    # 9. SAVE TO HISTORY
-    phone = session.get("user", {}).get("phone", "")
-    if phone:
-        combined_metrics = {**metrics, **fuel_metrics}
-        route_id = save_route(
-            phone          = phone,
-            addresses      = found_addresses,
-            optimized_route= optimized_addresses[:-1],   # exclude repeated depot
-            vehicle_type   = vehicle,
-            metrics        = combined_metrics,
-            time_windows   = time_windows or None,
-        )
-        print(f"   ✓ Route saved to history (id={route_id})")
-
-    print(f"\n✅ OPTIMIZATION COMPLETE!")
-    print(f"{'='*60}\n")
+    # 9. Save to history
+    save_route(
+        phone           = session["user"]["phone"],
+        addresses       = addresses,
+        optimized_route = optimized_addresses,
+        vehicle_type    = vehicle,
+        metrics         = {**metrics, **fuel_metrics},
+        time_windows    = time_windows or None,
+    )
+    log.info("Optimised %d stops: %.2f → %.2f km (GA gap to optimum %.1f%%)",
+             len(addresses), original_m / 1000, best_m / 1000, ga_gap_pct)
 
     return jsonify({
         "status": "success",
         "optimization_metadata": {
-            "algorithm":      "Genetic Algorithm (TSP Solver)",
-            "generations":    GA_DEFAULTS["generations"],
-            "population_size":GA_DEFAULTS["pop_size"],
+            "algorithm":           "Genetic Algorithm (TSP Solver)",
+            "generations":         GA_DEFAULTS["generations"],
+            "population_size":     GA_DEFAULTS["pop_size"],
+            "ga_distance_km":      round(ga_m / 1000, 2),
+            "optimal_distance_km": round(optimal_m / 1000, 2),
+            "ga_gap_percentage":   round(ga_gap_pct, 2),
+            "kept_original_order": kept_original,
         },
         "route_comparison": {
-            "original_distance_km":        round(original_distance_km, 2),
-            "optimized_distance_km":       round(optimized_distance_km, 2),
+            "original_distance_km":        metrics["original_distance_km"],
+            "optimized_distance_km":       metrics["optimized_distance_km"],
             "distance_saved_km":           metrics["distance_savings_km"],
             "distance_savings_percentage": metrics["distance_savings_percentage"],
             "original_co2_kg":             metrics["original_co2_kg"],
@@ -207,27 +190,21 @@ def process_route():
             "optimized_fuel_cost_rm":      fuel_metrics["optimized_fuel_cost_rm"],
             "fuel_cost_saved_rm":          fuel_metrics["fuel_cost_saved_rm"],
             "fuel_cost_savings_percentage":fuel_metrics["fuel_cost_savings_percentage"],
-            "fuel_type":                   fuel_metrics.get("fuel_type", "RON95"),
-            # Vehicle context
+            "fuel_type":                   fuel_metrics["fuel_type"],
             "vehicle_type":                vehicle,
-            "average_speed_kmh":           metrics["average_speed_kmh"],
             "stop_time_minutes":           metrics["stop_time_minutes"],
             "traffic_factor":              metrics["traffic_factor"],
             "co2_per_km":                  metrics["co2_per_km"],
             "num_stops":                   num_stops,
         },
         "routes": {
-            "original_route":       found_addresses + [found_addresses[0]],
-            "optimized_route":      optimized_addresses,
-            "original_route_shape": original_route_shape,
-            "optimized_route_shape":optimized_route_shape,
-            "stops_coordinates":    optimized_stops_coords[:-1],
+            "original_route":        addresses + [addresses[0]],
+            "optimized_route":       optimized_addresses + [optimized_addresses[0]],
+            "original_route_shape":  original_route_shape,
+            "optimized_route_shape": optimized_route_shape,
+            "stops_coordinates":     optimized_coords,
         },
-        # FYP2 additions
-        "graph": {
-            "stats":       graph_stats,
-            "image_b64":   graph_image_b64,   # embed as <img src="data:image/png;base64,...">
-        },
+        "graph": {"stats": graph_stats},
         "time_windows": {
             "feasible":      tw_result["feasible"],
             "violations":    tw_result["violations"],
@@ -235,6 +212,6 @@ def process_route():
         },
         "debug_info": {
             "total_addresses_submitted": len(raw_addresses),
-            "successfully_geocoded":     len(found_addresses),
+            "successfully_geocoded":     len(addresses),
         },
     })

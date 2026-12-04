@@ -25,10 +25,6 @@ import base64
 import io
 import math
 
-import matplotlib
-matplotlib.use("Agg")          # headless — no display needed on server
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 import networkx as nx
 
 
@@ -130,6 +126,13 @@ def render_graph_base64(
     -------
     str  — base64-encoded PNG (no "data:image/png;base64," prefix)
     """
+    # Imported here so the web app does not need matplotlib installed;
+    # only report / research scripts that draw the graph do.
+    import matplotlib
+    matplotlib.use("Agg")      # headless — no display needed
+    import matplotlib.pyplot as plt
+    import matplotlib.patches as mpatches
+
     fig, ax = plt.subplots(figsize=(10, 7))
     fig.patch.set_facecolor("#F8FAF9")
     ax.set_facecolor("#F8FAF9")

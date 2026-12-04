@@ -1,84 +1,85 @@
 """Centralised configuration for GreenPath application."""
 
+import logging
 import os
+import secrets
+
+log = logging.getLogger(__name__)
 
 # ── Flask ────────────────────────────────────────────────────────────────────
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY",
-    "greenpath-secret-key-change-in-production-2024"
-)
+SECRET_KEY = os.environ.get("SECRET_KEY")
+if not SECRET_KEY:
+    # A random key keeps sessions unforgeable; set SECRET_KEY in production
+    # so logins survive restarts and work across serverless instances.
+    SECRET_KEY = secrets.token_hex(32)
+    log.warning("SECRET_KEY not set: using a random key (sessions reset on restart).")
 
-# ── File Paths ───────────────────────────────────────────────────────────────
-MODELS_DIR    = "models"
-LOGS_DIR      = "logs"
+DEBUG = os.environ.get("FLASK_DEBUG") == "1"
 
-# ── Vehicle Parameters (FYP2: unified, vehicle-aware) ────────────────────────
+# ── Vehicle Parameters ───────────────────────────────────────────────────────
 #
-# Each vehicle type now has its own:
-#   • average_speed_kmh   — realistic urban delivery speed in KL
-#   • traffic_factor      — congestion penalty (motorcycles lane-split → lower)
-#   • stop_time_minutes   — avg time per delivery stop
-#   • co2_per_km          — kg CO₂ emitted per km (IPCC / MoT Malaysia values)
-#   • efficiency_l_per_100km — fuel consumption
-#   • fuel_type           — which live price to use (ron95 / diesel)
+# Travel time = OSRM road duration (free-flow car) × traffic_factor.
+# CO₂ is derived from fuel burned, so fuel cost and CO₂ always agree:
+#   kg CO₂ = litres × CO2_KG_PER_LITRE[fuel_type]
 #
 VEHICLE_PARAMS = {
     "motorcycle": {
-        "average_speed_kmh":      45,      # faster — can lane-split in KL
-        "traffic_factor":         1.05,    # minimal congestion penalty
-        "stop_time_minutes":      3,       # quicker stops (no loading)
-        "co2_per_km":             0.06,    # kg CO₂/km — small engine
-        "efficiency_l_per_100km": 4.0,     # L/100km
+        "traffic_factor":         1.05,    # lane-splitting → little congestion
+        "stop_time_minutes":      3,       # quick drop-off, no loading
+        "efficiency_l_per_100km": 4.0,
         "fuel_type":              "ron95",
     },
     "car": {
-        "average_speed_kmh":      35,      # standard KL urban speed
-        "traffic_factor":         1.20,    # 20% congestion penalty
+        "traffic_factor":         1.20,    # 20% KL congestion penalty
         "stop_time_minutes":      5,
-        "co2_per_km":             0.21,    # kg CO₂/km — petrol sedan
         "efficiency_l_per_100km": 8.0,
         "fuel_type":              "ron95",
     },
     "van": {
-        "average_speed_kmh":      28,      # slower — heavier, restricted lanes
-        "traffic_factor":         1.35,    # higher congestion penalty
-        "stop_time_minutes":      8,       # loading/unloading takes longer
-        "co2_per_km":             0.35,    # kg CO₂/km — diesel van
+        "traffic_factor":         1.35,    # heavier, restricted lanes
+        "stop_time_minutes":      8,       # loading / unloading
         "efficiency_l_per_100km": 12.0,
+        "fuel_type":              "diesel",
+    },
+    "truck": {
+        "traffic_factor":         1.50,    # lorries: slowest in traffic
+        "stop_time_minutes":      12,
+        "efficiency_l_per_100km": 20.0,
         "fuel_type":              "diesel",
     },
 }
 
-# Keep old name as alias so any code still referencing VEHICLE_FUEL_PARAMS works
-VEHICLE_FUEL_PARAMS = {
-    k: {"efficiency_l_per_100km": v["efficiency_l_per_100km"],
-        "fuel_price_rm_per_l":   1.99}
-    for k, v in VEHICLE_PARAMS.items()
-}
-
-# ── Legacy ROUTE_PARAMS (kept for backward compat — metrics.py no longer uses)
-ROUTE_PARAMS = {
-    "average_speed_kmh":  35,
-    "stop_time_minutes":  5,
-    "traffic_factor":     1.2,
-    "co2_per_km":         0.21,
+# Tank-to-wheel emission factors (kg CO₂ per litre burned), UK DESNZ /
+# IPCC typical values: petrol ≈ 2.31, diesel ≈ 2.68.
+CO2_KG_PER_LITRE = {
+    "ron95":  2.31,
+    "ron97":  2.31,
+    "diesel": 2.68,
 }
 
 # ── Genetic Algorithm Defaults ───────────────────────────────────────────────
 GA_DEFAULTS = {
-    "pop_size":     100,
-    "elite_size":   10,
-    "mutation_rate": 0.01,
-    "generations":  50,
+    "pop_size":      100,
+    "elite_size":    10,
+    "mutation_rate": 0.05,   # per-position swap chance; routes are ≤10 stops
+    "generations":   50,
 }
 
 # ── Geocoding ────────────────────────────────────────────────────────────────
-GEO_USER_AGENT = "greenpath_fyp_student_project"
+GEO_USER_AGENT = "GreenPath-FYP/1.0 (IIUM final year project)"
 GEO_TIMEOUT    = 10
+GEO_COUNTRY    = "my"     # bias Nominatim results to Malaysia
 
 # ── OSRM ─────────────────────────────────────────────────────────────────────
-OSRM_BASE_URL = "http://router.project-osrm.org"
+# The public demo server is fine for development; point OSRM_BASE_URL at
+# your own OSRM instance for anything beyond a demo. Plain http by default
+# because macOS's system Python 3.9 (LibreSSL 2.8) cannot complete the TLS
+# handshake with it; on Python 3.10+ / Vercel set
+# OSRM_BASE_URL=https://router.project-osrm.org
+OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "http://router.project-osrm.org")
 OSRM_TIMEOUT  = 30
 
-# ── SQLite Database ───────────────────────────────────────────────────────────
-DB_PATH = os.path.join(os.path.dirname(__file__), "greenpath.db")
+# ── SQLite Database (used when DATABASE_URL is not set) ──────────────────────
+DB_PATH = os.environ.get(
+    "DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "greenpath.db")
+)

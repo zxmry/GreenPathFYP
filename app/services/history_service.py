@@ -1,14 +1,11 @@
-"""
-Route History Service — SQLite version.
+"""Route history: save, list, aggregate and delete a user's optimised routes."""
 
-Public API is IDENTICAL to the original JSON version so api.py
-needs zero changes.  Every function accepts the same parameters
-and returns the same data shapes.
-"""
-
+import logging
 import uuid
 from datetime import datetime
 from app.database import get_connection
+
+log = logging.getLogger(__name__)
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -70,7 +67,7 @@ def save_route(phone, addresses, optimized_route, vehicle_type, metrics, time_wi
             ])
 
     conn.close()
-    print(f"   ✅ Route {route_id} saved to SQLite for user {phone}")
+    log.info("Route %s saved", route_id)
     return route_id
 
 
@@ -148,37 +145,28 @@ def get_user_routes(phone, limit=20):
 
 def get_cumulative_stats(phone):
     """
-    Compute cumulative sustainability stats using a single SQL aggregate query.
-    Much more efficient than loading all records into Python and summing in a loop.
+    Cumulative sustainability stats in one aggregate query.
     """
     conn = get_connection()
     row = conn.execute("""
         SELECT
-            COUNT(*)              AS total_routes,
-            ROUND(SUM(co2_saved_kg),      2) AS total_co2_saved_kg,
-            ROUND(SUM(fuel_saved_rm),     2) AS total_fuel_saved_rm,
-            ROUND(SUM(dist_saved_km),     2) AS total_distance_saved_km,
-            ROUND(SUM(time_saved_min),    1) AS total_time_saved_min
+            COUNT(*)            AS total_routes,
+            SUM(co2_saved_kg)   AS total_co2_saved_kg,
+            SUM(fuel_saved_rm)  AS total_fuel_saved_rm,
+            SUM(dist_saved_km)  AS total_distance_saved_km,
+            SUM(time_saved_min) AS total_time_saved_min
         FROM routes
         WHERE phone = ?
     """, (phone,)).fetchone()
     conn.close()
 
-    if not row or row["total_routes"] == 0:
-        return {
-            "total_routes": 0,
-            "total_co2_saved_kg": 0,
-            "total_fuel_saved_rm": 0,
-            "total_distance_saved_km": 0,
-            "total_time_saved_min": 0,
-        }
-
+    # Rounded in Python: Postgres has no ROUND(real, int).
     return {
-        "total_routes":            row["total_routes"],
-        "total_co2_saved_kg":      row["total_co2_saved_kg"]      or 0,
-        "total_fuel_saved_rm":     row["total_fuel_saved_rm"]      or 0,
-        "total_distance_saved_km": row["total_distance_saved_km"] or 0,
-        "total_time_saved_min":    row["total_time_saved_min"]     or 0,
+        "total_routes":            row["total_routes"] or 0,
+        "total_co2_saved_kg":      round(row["total_co2_saved_kg"] or 0, 2),
+        "total_fuel_saved_rm":     round(row["total_fuel_saved_rm"] or 0, 2),
+        "total_distance_saved_km": round(row["total_distance_saved_km"] or 0, 2),
+        "total_time_saved_min":    round(row["total_time_saved_min"] or 0, 1),
     }
 
 

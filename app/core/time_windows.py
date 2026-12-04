@@ -19,7 +19,7 @@ Time window format expected from frontend
 All times are 24-hour "HH:MM" strings.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -71,37 +71,36 @@ def validate_time_windows(time_windows):
 
 def check_route_feasibility(
     optimized_addresses,
-    time_metrics,
+    leg_minutes,
+    stop_time_min,
     time_windows,
     departure_time="08:00",
 ):
     """
-    Simulate the optimised route against user-defined time windows and
-    report whether each stop can be reached within its window.
+    Simulate the optimised route against user-defined time windows.
 
     Parameters
     ----------
     optimized_addresses : list[str]
-        Addresses in the GA's optimised order (first = depot, may repeat at end).
-    time_metrics        : dict
-        From calculate_time_metrics() — contains optimized_travel_minutes,
-        num_stops, stop_time_minutes, average_speed_kmh.
-    time_windows        : list[dict]
+        Optimised order, first = depot (a repeated depot at the end is ignored).
+    leg_minutes : list[float]
+        Driving minutes (traffic-adjusted) for each leg: leg_minutes[i] is
+        the time from optimized_addresses[i] to optimized_addresses[i + 1].
+    stop_time_min : float
+        Minutes spent at each delivery stop.
+    time_windows : list[dict]
         [{"address": ..., "earliest": "HH:MM", "latest": "HH:MM"}, ...]
-    departure_time      : str
-        "HH:MM" — when the driver leaves the depot.
+    departure_time : str
+        "HH:MM" when the driver leaves the depot.
 
     Returns
     -------
-    dict with keys:
-        feasible      : bool   — True if no window is violated
-        violations    : list   — list of violation description strings
-        stop_schedule : list   — [{address, estimated_arrival, status}, ...]
+    dict: feasible (bool), violations (list[str]),
+          stop_schedule (list of {address, estimated_arrival, status, window})
     """
     if not time_windows:
         return {"feasible": True, "violations": [], "stop_schedule": []}
 
-    # Build a lookup: address → {earliest_min, latest_min}
     window_map = {}
     for tw in time_windows:
         e = _parse_time(tw.get("earliest", ""))
@@ -111,19 +110,9 @@ def check_route_feasibility(
             "latest_min":   _time_to_minutes(l) if l else None,
         }
 
-    # Simulation parameters
     dep_t = _parse_time(departure_time) or _parse_time("08:00")
     current_min = _time_to_minutes(dep_t)
 
-    stop_time_min   = time_metrics.get("stop_time_minutes", 5)
-    total_opt_min   = time_metrics.get("optimized_travel_minutes", 0)
-    num_stops       = time_metrics.get("num_stops", 1)
-    # Average per-leg travel time (excluding stop time)
-    total_stop_time = num_stops * stop_time_min
-    total_road_min  = max(total_opt_min - total_stop_time, 0)
-    per_leg_min     = total_road_min / max(num_stops, 1)
-
-    # Walk through stops (skip first=depot, skip last if it repeats depot)
     stops_only = optimized_addresses[1:]
     if stops_only and stops_only[-1] == optimized_addresses[0]:
         stops_only = stops_only[:-1]
@@ -131,11 +120,9 @@ def check_route_feasibility(
     schedule   = []
     violations = []
 
-    for addr in stops_only:
-        current_min += per_leg_min   # travel to this stop
-        arrival_h = int(current_min // 60) % 24
-        arrival_m = int(current_min % 60)
-        arrival_str = f"{arrival_h:02d}:{arrival_m:02d}"
+    for addr, travel in zip(stops_only, leg_minutes):
+        current_min += travel
+        arrival_str = _minutes_to_str(current_min)
 
         status = "on_time"
         window = window_map.get(addr)
@@ -144,12 +131,12 @@ def check_route_feasibility(
             e_min = window["earliest_min"]
             l_min = window["latest_min"]
 
-            if e_min and current_min < e_min:
-                # Arrived too early — wait until window opens
+            if e_min is not None and current_min < e_min:
+                # Arrived too early: wait until the window opens.
                 wait = e_min - current_min
                 current_min = e_min
                 status = f"early_wait_{int(wait)}min"
-            elif l_min and current_min > l_min:
+            elif l_min is not None and current_min > l_min:
                 status = "violated"
                 violations.append(
                     f"'{addr}': estimated arrival {arrival_str} is after "
@@ -160,13 +147,13 @@ def check_route_feasibility(
             "address":           addr,
             "estimated_arrival": arrival_str,
             "status":            status,
-            "window":            window_map.get(addr),
+            "window":            window,
         })
 
-        current_min += stop_time_min   # time spent at this stop
+        current_min += stop_time_min
 
     return {
-        "feasible":      len(violations) == 0,
+        "feasible":      not violations,
         "violations":    violations,
         "stop_schedule": schedule,
     }

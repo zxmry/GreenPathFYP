@@ -1,4 +1,9 @@
 // ===== INITIALIZATION =====
+// Escape user-supplied text (addresses, server messages) before putting it in HTML.
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
 const map = L.map('map').setView([3.1390, 101.6869], 13); // Kuala Lumpur
 
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -205,7 +210,7 @@ function renderAddressItem(item) {
     div.innerHTML = `
         <div class="stop-marker">${item.number}</div>
         <div class="stop-info">
-            <div class="stop-address">${item.text}</div>
+            <div class="stop-address">${escapeHtml(item.text)}</div>
             <div class="stop-status">
                 <i class="fas fa-clock"></i>
                 <span>Pending optimization</span>
@@ -415,7 +420,7 @@ function showTimeWindowResults(twData) {
             ? `${s.window.earliest_min != null ? Math.floor(s.window.earliest_min/60).toString().padStart(2,'0')+':'+String(s.window.earliest_min%60).padStart(2,'0') : '--'} – ${s.window.latest_min != null ? Math.floor(s.window.latest_min/60).toString().padStart(2,'0')+':'+String(s.window.latest_min%60).padStart(2,'0') : '--'}`
             : 'No window';
         return `<tr>
-            <td style="padding:4px 8px;">${s.address.split(',')[0]}</td>
+            <td style="padding:4px 8px;">${escapeHtml(s.address.split(',')[0])}</td>
             <td style="padding:4px 8px;text-align:center;">${s.estimated_arrival}</td>
             <td style="padding:4px 8px;text-align:center;color:#555;">${windowStr}</td>
             <td style="padding:4px 8px;text-align:center;color:${statusColor};font-weight:600;">${statusLabel}</td>
@@ -578,7 +583,7 @@ function drawRoute(routesData) {
                     <div style="font-family: -apple-system, sans-serif; padding: 8px; min-width: 200px;">
                         <strong style="color: ${IIUM_BLUE}; font-size: 14px;">Optimized Stop ${index + 1}</strong>
                         <div style="font-size: 12px; color: #666; margin-top: 4px; word-break: break-word;">
-                            ${routesData.optimized_route ? routesData.optimized_route[index] : 'Unknown address'}
+                            ${routesData.optimized_route ? escapeHtml(routesData.optimized_route[index]) : 'Unknown address'}
                         </div>
                         <div style="margin-top: 8px; font-size: 11px; color: #888;">
                             <i class="fas fa-location-dot"></i> 
@@ -933,7 +938,7 @@ function updateRouteSteps(optimizedRoute) {
         step.className = 'route-step';
         step.innerHTML = `
             <div class="step-number">${index + 1}</div>
-            <div class="step-address">${address}</div>
+            <div class="step-address">${escapeHtml(address)}</div>
             <div class="step-icon">
                 ${index === optimizedRoute.length - 2 
                     ? '<i class="fas fa-flag-checkered"></i>' 
@@ -1058,8 +1063,8 @@ function showNotification(type, title, message) {
             <i class="fas fa-${icons[type]}"></i>
         </div>
         <div class="toast-content">
-            <div class="toast-title">${title}</div>
-            <div class="toast-message">${message}</div>
+            <div class="toast-title">${escapeHtml(title)}</div>
+            <div class="toast-message">${escapeHtml(message)}</div>
         </div>
         <button class="action-btn close-toast" title="Close">
             <i class="fas fa-times"></i>
