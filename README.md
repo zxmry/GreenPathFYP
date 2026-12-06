@@ -305,7 +305,7 @@ Notes:
 
 | Name | Student ID | Role |
 |------|-----------|------|
-| Muhammad Zamri bin Suhaimi | 2213125 | Frontend, GA, documentation |
+| Muhammad Zamri bin Suhaimi | 2213125 | Frontend, Flask backend, Genetic Algorithm, RL Research, documentation |
 | Nabil Amri bin Mohd Redzuan | 2212011 | Backend, Flask, OSRM, Genetic Algorithm, RL Research |
 
 **Supervisor:** Asst. Prof. Dr. Raini binti Hassan
