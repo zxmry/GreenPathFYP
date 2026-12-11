@@ -206,7 +206,9 @@ header {
     position: sticky;
     top: calc(var(--header-height) + var(--space-xl));
     height: fit-content;
-    overflow: hidden;
+    /* Fit the window and scroll inside, so .action-buttons stays in view */
+    max-height: calc(100vh - var(--header-height) - 2 * var(--space-xl));
+    overflow-y: auto;
 }
 
 .input-section::before {
@@ -417,18 +419,13 @@ input::placeholder {
 
 .btn-optimize {
     background: var(--gradient-primary); /* IIUM blue gradient */
-    animation: pulse 2s infinite;
+    animation: optimize-glow 2s infinite;
 }
 
-@keyframes pulse {
-    0%, 100% { 
-        transform: scale(1); 
-        box-shadow: 0 4px 16px rgba(0, 86, 164, 0.25); 
-    }
-    50% { 
-        transform: scale(1.02); 
-        box-shadow: 0 6px 24px rgba(0, 86, 164, 0.4); 
-    }
+/* Glow only: scaling would push the button over its neighbour */
+@keyframes optimize-glow {
+    0%, 100% { box-shadow: 0 4px 16px rgba(0, 86, 164, 0.25); }
+    50% { box-shadow: 0 6px 24px rgba(0, 86, 164, 0.4); }
 }
 
 /* ===== ADDRESS LIST ===== */
@@ -600,10 +597,26 @@ input::placeholder {
 .action-buttons {
     margin-top: var(--space-xl);
     display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-    padding-top: var(--space-lg);
+    gap: var(--space-sm);
+    padding: var(--space-md) 0;
     border-top: 2px solid var(--gray-200);
+    position: sticky;
+    bottom: calc(-1 * var(--space-xl));
+    margin-bottom: calc(-1 * var(--space-xl));
+    background: var(--white);
+    z-index: 1;
+}
+
+.action-buttons .btn {
+    padding: var(--space-md) var(--space-sm);
+}
+
+.action-buttons .btn-optimize {
+    flex: 1;
+}
+
+#clear-route-btn {
+    flex: 0 0 110px;
 }
 
 /* ===== MAIN CONTENT ===== */
@@ -674,29 +687,6 @@ input::placeholder {
     height: 100%;
     width: 100%;
     z-index: 1;
-}
-
-.map-overlay {
-    position: absolute;
-    top: var(--space-md);
-    right: var(--space-md);
-    z-index: 2;
-    background: var(--white);
-    padding: var(--space-sm) var(--space-lg);
-    border-radius: var(--radius-pill);
-    box-shadow: var(--shadow-lg);
-    display: flex;
-    align-items: center;
-    gap: var(--space-sm);
-    font-weight: 700;
-    color: var(--iium-blue); /* IIUM blue */
-    font-size: var(--font-size-sm);
-    border: 2px solid var(--iium-green); /* IIUM green */
-}
-
-.map-overlay i {
-    font-size: 18px;
-    color: var(--iium-green); /* IIUM green */
 }
 
 /* ===== RESULTS SECTION ===== */
@@ -913,11 +903,11 @@ input::placeholder {
 }
 
 .legend-color.original {
-    background: var(--iium-blue); /* IIUM blue */
+    background: #E64A19; /* ORIGINAL_COLOR in greenPath.js */
 }
 
 .legend-color.optimized {
-    background: var(--iium-green); /* IIUM green */
+    background: var(--iium-blue); /* IIUM blue */
 }
 
 .savings-badge {
@@ -1128,6 +1118,12 @@ input::placeholder {
     
     .input-section {
         position: static;
+        max-height: none;
+        overflow: clip;   /* unlike hidden, lets .action-buttons stick to the window */
+    }
+    
+    .action-buttons {
+        bottom: 0;
     }
     
     .metrics-grid {

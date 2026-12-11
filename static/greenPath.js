@@ -18,6 +18,9 @@ const IIUM_DARK_BLUE = '#003C78';
 const IIUM_GREEN = '#8BC34A';
 const IIUM_DARK_GREEN = '#689F38';
 const IIUM_GOLD = '#FFC107';
+// Original route: not green, which disappears against the map's parks and forest.
+const ORIGINAL_COLOR = '#E64A19';
+const ORIGINAL_DARK = '#BF360C';
 
 // Custom icons for optimized route with IIUM colors
 const optimizedStartIcon = L.divIcon({
@@ -34,7 +37,7 @@ const optimizedStartIcon = L.divIcon({
 });
 
 const originalStartIcon = L.divIcon({
-    html: `<div style="background: linear-gradient(135deg, ${IIUM_GREEN}, ${IIUM_DARK_GREEN}); 
+    html: `<div style="background: linear-gradient(135deg, ${ORIGINAL_COLOR}, ${ORIGINAL_DARK}); 
                   width: 40px; height: 40px; border-radius: 50%; 
                   border: 3px solid white; box-shadow: 0 3px 10px rgba(0,0,0,0.3);
                   display: flex; align-items: center; justify-content: center;
@@ -61,10 +64,10 @@ const optimizedStopIcon = L.divIcon({
 
 const originalStopIcon = L.divIcon({
     html: (num) => `<div style="background: white; width: 36px; height: 36px; 
-                        border-radius: 50%; border: 3px solid ${IIUM_GREEN};
+                        border-radius: 50%; border: 3px solid ${ORIGINAL_COLOR};
                         box-shadow: 0 2px 8px rgba(0,0,0,0.2);
                         display: flex; align-items: center; justify-content: center;
-                        color: ${IIUM_GREEN}; font-weight: 800; font-size: 14px;">
+                        color: ${ORIGINAL_COLOR}; font-weight: 800; font-size: 14px;">
                     ${num}
                 </div>`,
     className: '',
@@ -86,7 +89,7 @@ const optimizedEndIcon = L.divIcon({
 });
 
 const originalEndIcon = L.divIcon({
-    html: `<div style="background: linear-gradient(135deg, ${IIUM_GREEN}, ${IIUM_DARK_GREEN}); 
+    html: `<div style="background: linear-gradient(135deg, ${ORIGINAL_COLOR}, ${ORIGINAL_DARK}); 
                   width: 40px; height: 40px; border-radius: 50%; 
                   border: 3px solid white; box-shadow: 0 3px 10px rgba(0,0,0,0.3);
                   display: flex; align-items: center; justify-content: center;
@@ -487,13 +490,14 @@ function drawRoute(routesData) {
     // Reset layer references
     originalRouteLayer = null;
     optimizedRouteLayer = null;
+    showOriginalOnly = false;   // a new result always starts with both routes shown
     
-    // Draw ORIGINAL route (dashed green line - IIUM GREEN)
+    // Draw ORIGINAL route (dashed orange line)
     if (routesData.original_route_shape && routesData.original_route_shape.length > 0) {
-        console.log("🟢 Drawing original route with", routesData.original_route_shape.length, "points");
+        console.log("🟠 Drawing original route with", routesData.original_route_shape.length, "points");
         
         originalRouteLayer = L.polyline(routesData.original_route_shape, {
-            color: IIUM_GREEN,
+            color: ORIGINAL_COLOR,
             weight: 5,
             opacity: 0.8,
             lineJoin: 'round',
@@ -635,12 +639,12 @@ function addRouteLegend() {
             <div style="font-weight: bold; margin-bottom: 8px; color: ${IIUM_BLUE}">
                 <i class="fas fa-map"></i> Route Legend
             </div>
-            <div style="display: flex; align-items: center; margin-bottom: 5px;">
+            <div class="legend-optimized" style="display: flex; align-items: center; margin-bottom: 5px;">
                 <div style="width: 20px; height: 4px; background: ${IIUM_BLUE}; margin-right: 8px;"></div>
                 <span>Optimized Route</span>
             </div>
-            <div style="display: flex; align-items: center; margin-bottom: 5px;">
-                <div style="width: 20px; height: 4px; background: ${IIUM_GREEN}; margin-right: 8px; border: 1px solid ${IIUM_GREEN}; background: repeating-linear-gradient(to right, ${IIUM_GREEN} 0, ${IIUM_GREEN} 4px, transparent 4px, transparent 8px);"></div>
+            <div class="legend-original" style="display: flex; align-items: center; margin-bottom: 5px;">
+                <div style="width: 20px; height: 4px; margin-right: 8px; background: repeating-linear-gradient(to right, ${ORIGINAL_COLOR} 0, ${ORIGINAL_COLOR} 4px, transparent 4px, transparent 8px);"></div>
                 <span>Original Route</span>
             </div>
             <div style="display: flex; align-items: center; margin-bottom: 5px;">
@@ -706,20 +710,12 @@ function toggleRouteVisibility() {
 }
 
 function updateLegendForToggle(showOriginalOnly) {
-    const legend = document.querySelector('.route-legend');
-    if (!legend) return;
-    
-    if (showOriginalOnly) {
-        legend.querySelector('div:nth-child(2)').style.opacity = '1';
-        legend.querySelector('div:nth-child(2)').style.fontWeight = 'bold';
-        legend.querySelector('div:nth-child(3)').style.opacity = '0.5';
-        legend.querySelector('div:nth-child(3)').style.fontWeight = 'normal';
-    } else {
-        legend.querySelector('div:nth-child(2)').style.opacity = '1';
-        legend.querySelector('div:nth-child(2)').style.fontWeight = 'normal';
-        legend.querySelector('div:nth-child(3)').style.opacity = '1';
-        legend.querySelector('div:nth-child(3)').style.fontWeight = 'normal';
-    }
+    const original = document.querySelector('.route-legend .legend-original');
+    const optimized = document.querySelector('.route-legend .legend-optimized');
+    if (!original || !optimized) return;
+
+    original.style.fontWeight = showOriginalOnly ? 'bold' : 'normal';
+    optimized.style.opacity = showOriginalOnly ? '0.5' : '1';
 }
 
 function updateAddressListWithOrder(optimizedRoute) {
@@ -765,10 +761,10 @@ function updateChart(comparison) {
                 label: 'Distance (km)',
                 data: [comparison.original_distance_km, comparison.optimized_distance_km],
                 backgroundColor: [
-                    `rgba(${hexToRgb(IIUM_GREEN)}, 0.9)`, 
+                    `rgba(${hexToRgb(ORIGINAL_COLOR)}, 0.9)`, 
                     `rgba(${hexToRgb(IIUM_BLUE)}, 0.9)`
                 ],
-                borderColor: [IIUM_GREEN, IIUM_BLUE],
+                borderColor: [ORIGINAL_COLOR, IIUM_BLUE],
                 borderWidth: 2,
                 borderRadius: 8,
                 borderSkipped: false
@@ -866,10 +862,10 @@ function updateChartType(type) {
                 label: label,
                 data: data,
                 backgroundColor: [
-                    `rgba(${hexToRgb(IIUM_GREEN)}, 0.9)`, 
+                    `rgba(${hexToRgb(ORIGINAL_COLOR)}, 0.9)`, 
                     `rgba(${hexToRgb(IIUM_BLUE)}, 0.9)`
                 ],
-                borderColor: [IIUM_GREEN, IIUM_BLUE],
+                borderColor: [ORIGINAL_COLOR, IIUM_BLUE],
                 borderWidth: 2,
                 borderRadius: 8,
                 borderSkipped: false
@@ -1117,10 +1113,10 @@ function initializeChart() {
                 label: 'Distance (km)',
                 data: [0, 0],
                 backgroundColor: [
-                    `rgba(${hexToRgb(IIUM_GREEN)}, 0.9)`, 
+                    `rgba(${hexToRgb(ORIGINAL_COLOR)}, 0.9)`, 
                     `rgba(${hexToRgb(IIUM_BLUE)}, 0.9)`
                 ],
-                borderColor: [IIUM_GREEN, IIUM_BLUE],
+                borderColor: [ORIGINAL_COLOR, IIUM_BLUE],
                 borderWidth: 2,
                 borderRadius: 8,
                 borderSkipped: false
